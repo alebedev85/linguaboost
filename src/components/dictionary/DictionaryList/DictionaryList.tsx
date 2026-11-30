@@ -12,6 +12,7 @@ export default function DictionaryList() {
 
   // Локальное состояние для активного фильтра
   const [filter, setFilter] = useState<FilterType>("all");
+  const [searchQuery, setSearchQuery] = useState("");
 
   // Достаем данные словаря из Redux
   const { words, currentProfile } = useAppSelector((state) => state.dictionary);
@@ -19,15 +20,25 @@ export default function DictionaryList() {
   const totalCount = words.length;
   const learnedCount = words.filter((w) => w.status === "learned").length;
   const learningCount = totalCount - learnedCount;
+  const normalizedSearchQuery = searchQuery.trim().toLowerCase();
 
-  // Фильтруем список слов на лету в зависимости от выбранного вкладки
+  // Фильтруем список слов по статусу и поисковому запросу
   const filteredWords = useMemo(() => {
     return words.filter((word) => {
-      if (filter === "learned") return word.status === "learned";
-      if (filter === "learning") return word.status !== "learned"; // всё, что не выучено
-      return true; // для 'all'
+      const matchesFilter =
+        filter === "learned"
+          ? word.status === "learned"
+          : filter === "learning"
+            ? word.status !== "learned"
+            : true;
+      const matchesSearch =
+        !normalizedSearchQuery ||
+        word.english.toLowerCase().includes(normalizedSearchQuery) ||
+        word.russian.toLowerCase().includes(normalizedSearchQuery);
+
+      return matchesFilter && matchesSearch;
     });
-  }, [words, filter]);
+  }, [words, filter, normalizedSearchQuery]);
 
   return (
     <div className={styles.container}>
@@ -39,6 +50,14 @@ export default function DictionaryList() {
             База профиля: <strong>{currentProfile}</strong>
           </p>
         </div>
+        <input
+          type="search"
+          className={styles.searchInput}
+          placeholder="Поиск по словам..."
+          aria-label="Поиск по английским словам и переводам"
+          value={searchQuery}
+          onChange={(event) => setSearchQuery(event.target.value)}
+        />
         {/* Интерактивная строка фильтров */}
         <div className={styles.badgeRow}>
           <button
@@ -91,11 +110,22 @@ export default function DictionaryList() {
         // Дополнительный дружелюбный Empty State, если слова в словаре есть, но по данному фильтру пусто
         <div className={styles.emptyState}>
           <div className={styles.emptyIcon}>🔍</div>
-          <h3 className={styles.emptyTitle}>Нет слов в этой категории</h3>
-          <p className={styles.emptyDesc}>
-            У вас пока нет слов со статусом{" "}
-            {filter === "learned" ? '"Изучено"' : '"В процессе"'}.
-          </p>
+          {normalizedSearchQuery ? (
+            <>
+              <h3 className={styles.emptyTitle}>Ничего не найдено</h3>
+              <p className={styles.emptyDesc}>
+                По запросу «{searchQuery.trim()}» слова не найдены.
+              </p>
+            </>
+          ) : (
+            <>
+              <h3 className={styles.emptyTitle}>Нет слов в этой категории</h3>
+              <p className={styles.emptyDesc}>
+                У вас пока нет слов со статусом{" "}
+                {filter === "learned" ? '"Изучено"' : '"В процессе"'}.
+              </p>
+            </>
+          )}
         </div>
       ) : (
         <div className={styles.grid}>
