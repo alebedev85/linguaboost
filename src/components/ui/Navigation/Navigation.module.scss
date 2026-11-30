@@ -10,7 +10,7 @@
     border 0.3s ease,
     box-shadow 0.3s ease;
 
-  /* 📱 На мобилках при открытии вешаем общую рамку/тень, если нужно */
+  /* На мобилках при открытии вешаем общую рамку/тень, если нужно */
   @include respond-to("tablet") {
     &.open {
       border: 1px solid var(--bg-card);
@@ -20,7 +20,7 @@
   }
 }
 
-/* 💻 БАЗОВЫЕ СТИЛИ ПАНЕЛИ (Десктоп) */
+/*  БАЗОВЫЕ СТИЛИ ПАНЕЛИ (Десктоп) */
 .nav {
   display: flex;
   background-color: var(--bg-main);
@@ -34,7 +34,7 @@
     transform 0.3s ease,
     opacity 0.2s ease;
 
-  /* 📱 СХЛОПЫВАНИЕ НА МОБИЛКЕ (Меньше планшета) */
+  /* СХЛОПЫВАНИЕ НА МОБИЛКЕ (Меньше планшета) */
   @include respond-to("tablet") {
     border: none;
     background: none;
@@ -55,10 +55,10 @@
   }
 }
 
-/* 🎛️ КНОПКИ НАВИГАЦИИ (Твои оригинальные стили) */
+/* КНОПКИ НАВИГАЦИИ */
 .navButton {
-  padding: var(--space-sm) var(--space-lg); // 8px 16px
-  border-radius: var(--radius-md); // 8px
+  padding: var(--space-sm) var(--space-lg);
+  border-radius: var(--radius-md);
   line-height: 1rem;
   font-size: 12px;
   font-weight: 500;
@@ -95,7 +95,7 @@
   }
 }
 
-/* 🍔 БУРГЕР */
+/* БУРГЕР */
 .burgerButton {
   display: none; // Скрыт на десктопе
 
@@ -144,7 +144,7 @@
   background: none;
 }
 
-/* 🔄 АНИМАЦИЯ КРЕСТИКА НА МОБИЛКЕ */
+/* АНИМАЦИЯ КРЕСТИКА НА МОБИЛКЕ */
 @include respond-to("tablet") {
   .controlsWrapper.open .burgerButton {
     span:nth-child(1) {

@@ -32,7 +32,7 @@ export default function Navigation() {
 
   return (
     <div className={wrapperClassName}>
-      {/* 🧭 НАВИГАЦИОННАЯ ПАНЕЛЬ */}
+      {/* НАВИГАЦИОННАЯ ПАНЕЛЬ */}
       <nav className={styles.nav}>
         <button
           className={`${styles.navButton} ${activeTab === "learn" ? styles.active : ""}`}
@@ -63,7 +63,7 @@ export default function Navigation() {
         </button>
       </nav>
 
-      {/* 🍔 БУРГЕР */}
+      {/* БУРГЕР */}
       <button
         className={`${styles.burgerButton} ${isMenuOpen ? styles.active : ""}`}
         onClick={() => setIsMenuOpen((prev) => !prev)}
