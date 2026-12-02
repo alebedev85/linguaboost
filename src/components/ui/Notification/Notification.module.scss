@@ -1,8 +1,17 @@
-.notification {
-  position: absolute;
+.viewport {
+  position: fixed;
   top: var(--space-lg);
-  right: var(--space-lg);
+  left: 50%;
   z-index: 50;
+  width: min(100%, var(--layout-max-width));
+  padding: 0 var(--space-lg);
+  display: flex;
+  justify-content: flex-end;
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+
+.notification {
   padding: var(--space-lg);
   border-radius: var(--radius-xl);
   box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.5);
@@ -10,6 +19,7 @@
   align-items: center;
   gap: var(--space-md);
   color: #ffffff;
+  pointer-events: auto;
   font-weight: 600;
   font-size: 0.875rem;
   animation: slideIn 0.3s cubic-bezier(0.16, 1, 0.3, 1) forwards;

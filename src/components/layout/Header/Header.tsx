@@ -1,7 +1,6 @@
 "use client";
 
 import ActionButton from "@/components/ui/ActionButton/ActionButton";
-import Notification from "@/components/ui/Notification/Notification";
 import Navigation from "@/components/ui/Navigation/Navigation";
 import { useAuth } from "@/hooks/useAuth";
 import { useAppDispatch, useAppSelector } from "@/store";
@@ -24,7 +23,6 @@ export default function Header() {
   return (
     <header className={styles.header}>
       <div className={styles.container}>
-        <Notification />
         {/* Логотип */}
         <div className={styles.logoSection}>
           <div className={styles.logoIconBox}>
@@ -63,9 +61,7 @@ export default function Header() {
                 <span className={styles.userId}>
                   ID: {user ? user.email || "Гость" : "—"}
                 </span>
-                <span
-                  className={styles.userStatus}
-                >
+                <span className={styles.userStatus}>
                   {user?.isAdmin
                     ? "⚡ Pro / Admin"
                     : user?.isAnonymous

@@ -1,3 +1,4 @@
+"use client";
 
 import { useAppSelector } from "@/store";
 import styles from "./Notification.module.scss";
@@ -18,8 +19,10 @@ export default function Notification() {
           : styles.info;
 
   return (
-    <div className={`${styles.notification} ${typeClass}`}>
-      <span>{notification.text}</span>
+    <div className={styles.viewport}>
+      <div className={`${styles.notification} ${typeClass}`}>
+        <span>{notification.text}</span>
+      </div>
     </div>
   );
 }

@@ -1,5 +1,6 @@
 import Footer from "@/components/layout/Footer/Footer";
 import Header from "@/components/layout/Header/Header";
+import Notification from "@/components/ui/Notification/Notification";
 import "@/styles/globals.scss";
 import type { Metadata } from "next";
 import { Inter } from "next/font/google";
@@ -29,6 +30,7 @@ export default function RootLayout({
         <Providers>
           <div className={styles.wrapper}>
             <Header />
+            <Notification />
             <main className={styles.mainContent}>{children}</main>
             <Footer />
           </div>
