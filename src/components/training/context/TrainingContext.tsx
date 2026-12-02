@@ -2,7 +2,6 @@
 
 import { ITrainingFeedback, ITrainingSession, IWord } from "@/core/types";
 import { finishTrainingWordsThunk } from "@/store/slices/dictionarySlice";
-import { showNotificationWithTimeout } from "@/store/slices/uiSlice";
 import React, { createContext, useContext, useState } from "react";
 import { useAppDispatch } from "@/store";
 
@@ -25,6 +24,7 @@ interface ExtendedTrainingSession extends Omit<ITrainingSession, "wordStates"> {
 
 interface TrainingContextType {
   trainingSession: ExtendedTrainingSession | null;
+  isSavingResults: boolean;
   currentWordIndex: number;
   trainingFeedback: ITrainingFeedback | null;
   currentWord: IWord | null;
@@ -42,6 +42,7 @@ export function TrainingProvider({ children }: { children: React.ReactNode }) {
 
   const [trainingSession, setTrainingSession] =
     useState<ExtendedTrainingSession | null>(null);
+  const [isSavingResults, setIsSavingResults] = useState(false);
   const [currentWordIndex, setCurrentWordIndex] = useState(0);
   const [trainingFeedback, setTrainingFeedback] =
     useState<ITrainingFeedback | null>(null);
@@ -185,18 +186,16 @@ export function TrainingProvider({ children }: { children: React.ReactNode }) {
             };
           });
 
-          // Отправляем массив результатов в Redux Store для обновления прогресса слов
-          dispatch(finishTrainingWordsThunk(finalPayload));
-
-          dispatch(
-            showNotificationWithTimeout({
-              text: "Тренировка завершена! Прогресс обновлен.",
-              type: "success",
-            }) as any,
-          ); // Приводим к any из-за несовпадения типов санки, можно улучшить типизацию при необходимости
-
-          // Закрываем сессию и возвращаем пользователя на базовый экран
-          setTrainingSession(null);
+          // Keep the session open until the results have been saved.
+          setIsSavingResults(true);
+          void (async () => {
+            try {
+              await dispatch(finishTrainingWordsThunk(finalPayload));
+            } finally {
+              setTrainingSession(null);
+              setIsSavingResults(false);
+            }
+          })();
         }
       }
     }, 2000); // 2 секунды на демонстрацию обратной связи
@@ -210,6 +209,7 @@ export function TrainingProvider({ children }: { children: React.ReactNode }) {
     <TrainingContext.Provider
       value={{
         trainingSession,
+        isSavingResults,
         currentWordIndex,
         trainingFeedback,
         currentWord,

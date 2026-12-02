@@ -5,6 +5,7 @@ import { TrainingProvider, useTraining } from "@/components/training/context/Tra
 import TrainingWelcome from "@/components/training/TrainingWelcome/TrainingWelcome";
 import TrainingLayout from "@/components/training/TrainingLayout/TrainingLayout";
 import StageCards from "@/components/training/StageCards/StageCards";
+import Loader from "@/components/ui/Loader/Loader";
 import styles from "./TrainingManager.module.scss";
 import StageSelect from "../StageSelect/StageSelect";
 import StageConstructor from "../StageConstructor/StageConstructor";
@@ -24,7 +25,7 @@ function getRandomElements<T>(array: T[], count: number): T[] {
 }
 
 function TrainingContent() {
-  const { trainingSession, startTraining } = useTraining();
+  const { trainingSession, isSavingResults, startTraining } = useTraining();
   
   const allWords = useAppSelector((state) => state.dictionary.words);
 
@@ -47,7 +48,12 @@ function TrainingContent() {
 
   return (
     <div className={styles.wrapper}>
-      {!trainingSession ? (
+      {isSavingResults ? (
+        <div className={styles.resultsLoading} role="status" aria-live="polite">
+          <Loader />
+          <p>Сохраняем результаты тренировки...</p>
+        </div>
+      ) : !trainingSession ? (
         <TrainingWelcome
           currentProfile="Английский для начинающих"
           startTraining={handleStart}
