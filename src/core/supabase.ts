@@ -40,3 +40,33 @@ export const uploadWordImage = async (base64Data: string, fileName: string): Pro
 
   return publicUrl;
 };
+
+export const deleteWordImage = async (imageUrl: string): Promise<void> => {
+  const imageUrlObject = new URL(imageUrl);
+  const supabaseUrlObject = new URL(supabaseUrl);
+
+  if (imageUrlObject.origin !== supabaseUrlObject.origin) {
+    throw new Error("URL изображения не относится к Supabase");
+  }
+
+  const bucketPath = "/storage/v1/object/public/word-images/";
+  const bucketPathIndex = imageUrlObject.pathname.lastIndexOf(bucketPath);
+
+  if (bucketPathIndex === -1) {
+    throw new Error("Не удалось определить путь изображения в Supabase");
+  }
+
+  const filePath = decodeURIComponent(
+    imageUrlObject.pathname.slice(bucketPathIndex + bucketPath.length),
+  );
+
+  if (!filePath) {
+    throw new Error("Путь изображения в Supabase пуст");
+  }
+
+  const { error } = await supabase.storage
+    .from("word-images")
+    .remove([filePath]);
+
+  if (error) throw error;
+};

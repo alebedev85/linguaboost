@@ -1,6 +1,6 @@
 import { db } from "@/core/firebase";
 import { aiService } from "@/core/services/aiService";
-import { uploadWordImage } from "@/core/supabase";
+import { deleteWordImage, uploadWordImage } from "@/core/supabase";
 import { IWord } from "@/core/types";
 import { RootState } from "@/store";
 import { createAsyncThunk, createSlice, PayloadAction } from "@reduxjs/toolkit";
@@ -9,6 +9,7 @@ import {
   collection,
   deleteDoc,
   doc,
+  getDoc,
   getDocs,
   query,
   updateDoc,
@@ -47,7 +48,7 @@ export interface GenerateImageForExistingWordPayload {
 }
 
 /**
- * 📥 1. САНК ЗАГРУЗКИ ВСЕХ СЛОВ ПОЛЬЗОВАТЕЛЯ
+ *1. САНК ЗАГРУЗКИ ВСЕХ СЛОВ ПОЛЬЗОВАТЕЛЯ
  */
 export const fetchWordsThunk = createAsyncThunk<
   IWord[],
@@ -111,7 +112,7 @@ export const fetchWordsThunk = createAsyncThunk<
 );
 
 /**
- * 🚀 2. САНК СОХРАНЕНИЯ СЛОВА
+ *2. САНК СОХРАНЕНИЯ СЛОВА
  */
 export const saveWordThunk = createAsyncThunk<
   SaveWordResponse,
@@ -195,7 +196,7 @@ export const saveWordThunk = createAsyncThunk<
 );
 
 /**
- * 🗑️ 3. САНК УДАЛЕНИЯ СЛОВА
+ *3. САНК УДАЛЕНИЯ СЛОВА
  */
 export const deleteWordThunk = createAsyncThunk<
   string, // Возвращает id удаленного слова
@@ -204,6 +205,17 @@ export const deleteWordThunk = createAsyncThunk<
 >("dictionary/deleteWord", async (wordId, { rejectWithValue, dispatch }) => {
   try {
     const wordDocRef = doc(db, "words", wordId);
+    const wordSnapshot = await getDoc(wordDocRef);
+    const imageUrl = wordSnapshot.data()?.imageUrl;
+
+    if (imageUrl != null && imageUrl !== "") {
+      if (typeof imageUrl !== "string") {
+        throw new Error("Некорректный URL изображения");
+      }
+
+      await deleteWordImage(imageUrl);
+    }
+
     await deleteDoc(wordDocRef);
 
     dispatch(
@@ -222,7 +234,7 @@ export const deleteWordThunk = createAsyncThunk<
 });
 
 /**
- * 🔄 4. САНК ПЕРЕКЛЮЧЕНИЯ СТАТУСА (Изучено / Учу)
+ * 4. САНК ПЕРЕКЛЮЧЕНИЯ СТАТУСА (Изучено / Учу)
  */
 export const toggleWordStatusThunk = createAsyncThunk<
   { wordId: string; status: "learning" | "learned"; progress: number },
@@ -260,7 +272,7 @@ export const toggleWordStatusThunk = createAsyncThunk<
 );
 
 /**
- * 🏋️‍♂️ 5. САНК ЗАВЕРШЕНИЯ ТРЕНИРОВКИ СЛОВ
+ * 5. САНК ЗАВЕРШЕНИЯ ТРЕНИРОВКИ СЛОВ
  */
 export const finishTrainingWordsThunk = createAsyncThunk<
   WordTrainingResult[],
@@ -315,7 +327,7 @@ export const finishTrainingWordsThunk = createAsyncThunk<
 );
 
 /**
- * 🖼️ 6. САНК ГЕНЕРАЦИИ КАРТИНКИ К СУЩЕСТВУЮЩЕМУ СЛОВУ
+ *6. САНК ГЕНЕРАЦИИ КАРТИНКИ К СУЩЕСТВУЮЩЕМУ СЛОВУ
  */
 export const generateAndAttachImageThunk = createAsyncThunk<
   { wordId: string; imageUrl: string },
