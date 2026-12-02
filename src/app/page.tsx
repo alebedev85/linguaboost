@@ -80,5 +80,5 @@ function HomePageContent() {
     }
   };
 
-  return <main className={styles.main}>{renderContent()}</main>;
+  return <div className={styles.content}>{renderContent()}</div>;
 }
