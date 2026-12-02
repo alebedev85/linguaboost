@@ -160,7 +160,9 @@ export const saveWordThunk = createAsyncThunk<
         english: payload.english.trim(),
         russian: payload.russian.trim(),
         context: payload.context.trim(),
-        visualPrompt: payload.visualPrompt,
+        ...(payload.visualPrompt !== undefined
+          ? { visualPrompt: payload.visualPrompt }
+          : {}),
         imageUrl: firestoreImageUrl,
         progress: 0,
         status: "learning" as const,
