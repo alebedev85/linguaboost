@@ -13,13 +13,21 @@ interface FirestoreSnapshotMock {
   forEach: (callback: (document: FirestoreDocMock) => void) => void;
 }
 
+interface FirestoreDocumentSnapshotMock {
+  data: () => Record<string, unknown> | undefined;
+}
+
 // vi.hoisted выполняется Vitest до поднятия vi.mock и импортов модулей.
 // Благодаря этому мы получаем ссылки на те же мок-функции, которые затем
 // подставляются в firebase/firestore и проверяются в expect(...).
 const firestoreMocks = vi.hoisted(() => ({
   addDoc: vi.fn<(...args: unknown[]) => Promise<{ id: string }>>(),
   collection: vi.fn<(...args: unknown[]) => unknown>(),
+  deleteDoc: vi.fn<(...args: unknown[]) => Promise<void>>(),
   doc: vi.fn<(...args: unknown[]) => unknown>(),
+  getDoc: vi.fn<
+    (...args: unknown[]) => Promise<FirestoreDocumentSnapshotMock>
+  >(),
   getDocs: vi.fn<(...args: unknown[]) => Promise<FirestoreSnapshotMock>>(),
   query: vi.fn<(...args: unknown[]) => unknown>(),
   updateDoc: vi.fn<(...args: unknown[]) => Promise<void>>(),
@@ -36,6 +44,7 @@ const aiServiceMock = vi.hoisted(() => ({
 
 // Мок хранилища Supabase для загрузки сгенерированных картинок по base64 и имени файла.
 const supabaseMocks = vi.hoisted(() => ({
+  deleteWordImage: vi.fn<(imageUrl: string) => Promise<void>>(),
   uploadWordImage: vi.fn<
     (base64Image: string, fileName: string) => Promise<string | null>
   >(),
@@ -73,8 +82,10 @@ vi.mock("./uiSlice", () => notificationMock);
 import authReducer, { setUser } from "./authSlice";
 import dictionaryReducer, {
   addProfile,
+  deleteWordThunk,
   fetchWordsThunk,
   finishTrainingWordsThunk,
+  generateAndAttachImageThunk,
   saveWordThunk,
   toggleWordStatusThunk,
 } from "./dictionarySlice";
@@ -205,7 +216,10 @@ beforeEach(() => {
   firestoreMocks.where.mockReturnValue("mock-user-filter");
   firestoreMocks.query.mockReturnValue("mock-words-query");
   firestoreMocks.doc.mockReturnValue("mock-word-doc-ref");
+  firestoreMocks.getDoc.mockResolvedValue({ data: () => ({}) });
+  firestoreMocks.deleteDoc.mockResolvedValue(undefined);
   firestoreMocks.updateDoc.mockResolvedValue(undefined);
+  supabaseMocks.deleteWordImage.mockResolvedValue(undefined);
   supabaseMocks.uploadWordImage.mockResolvedValue(
     "https://images.example/word.png",
   );
@@ -558,6 +572,274 @@ describe("срез словаря", () => {
         progress: 50,
         status: "learning",
       });
+    });
+  });
+
+  // Группа 5: удаление документа слова и, если она есть, связанной картинки.
+  describe("удаление слова (deleteWordThunk)", () => {
+    it("удаляет картинку и документ слова, затем убирает слово из состояния", async () => {
+      const imageUrl = "https://images.example/word-to-delete.png";
+      const words = [
+        makeWord("word-to-delete", { imageUrl }),
+        makeWord("keep-this-word"),
+      ];
+      const store = createTestStore({ words });
+
+      // Firestore сообщает, что у удаляемого слова есть загруженная картинка.
+      firestoreMocks.getDoc.mockResolvedValueOnce({
+        data: () => ({ imageUrl }),
+      });
+
+      const result = await store.dispatch(deleteWordThunk("word-to-delete"));
+
+      // Успешный thunk возвращает id удалённого слова.
+      expect(result.type).toBe(deleteWordThunk.fulfilled.type);
+      expect(result.payload).toBe("word-to-delete");
+
+      // Сначала удаляем файл из хранилища, затем документ Firestore,
+      // чтобы не оставить файл после успешного удаления слова.
+      expect(firestoreMocks.doc).toHaveBeenCalledWith(
+        {},
+        "words",
+        "word-to-delete",
+      );
+      expect(firestoreMocks.getDoc).toHaveBeenCalledWith("mock-word-doc-ref");
+      expect(supabaseMocks.deleteWordImage).toHaveBeenCalledWith(imageUrl);
+      expect(firestoreMocks.deleteDoc).toHaveBeenCalledWith(
+        "mock-word-doc-ref",
+      );
+      expect(
+        supabaseMocks.deleteWordImage.mock.invocationCallOrder[0],
+      ).toBeLessThan(firestoreMocks.deleteDoc.mock.invocationCallOrder[0]);
+
+      // fulfilled-обработчик удаляет только целевое слово, остальные сохраняет.
+      expect(store.getState().dictionary.words.map((word) => word.id)).toEqual([
+        "keep-this-word",
+      ]);
+      expect(notificationMock.showNotificationWithTimeout).toHaveBeenCalledWith({
+        text: "Слово удалено",
+        type: "info",
+      });
+    });
+
+    it("удаляет документ без попытки удалить отсутствующую картинку", async () => {
+      const store = createTestStore({
+        words: [makeWord("word-without-image")],
+      });
+      firestoreMocks.getDoc.mockResolvedValueOnce({
+        // Пустая ссылка означает, что связанного файла в хранилище нет.
+        data: () => ({ imageUrl: "" }),
+      });
+
+      const result = await store.dispatch(
+        deleteWordThunk("word-without-image"),
+      );
+
+      expect(result.type).toBe(deleteWordThunk.fulfilled.type);
+      expect(supabaseMocks.deleteWordImage).not.toHaveBeenCalled();
+      expect(firestoreMocks.deleteDoc).toHaveBeenCalledWith(
+        "mock-word-doc-ref",
+      );
+      expect(store.getState().dictionary.words).toEqual([]);
+    });
+
+    it("не удаляет документ и не меняет состояние, если удаление картинки завершилось ошибкой", async () => {
+      const imageUrl = "https://images.example/protected-image.png";
+      const originalWords = [makeWord("word-with-image", { imageUrl })];
+      const store = createTestStore({ words: originalWords });
+      firestoreMocks.getDoc.mockResolvedValueOnce({
+        data: () => ({ imageUrl }),
+      });
+      supabaseMocks.deleteWordImage.mockRejectedValueOnce(
+        new Error("Storage unavailable"),
+      );
+
+      const result = await store.dispatch(
+        deleteWordThunk("word-with-image"),
+      );
+
+      // Ошибка удаления картинки прерывает thunk до удаления документа.
+      expect(result.type).toBe(deleteWordThunk.rejected.type);
+      expect(firestoreMocks.deleteDoc).not.toHaveBeenCalled();
+      expect(store.getState().dictionary.words).toEqual(originalWords);
+      expect(notificationMock.showNotificationWithTimeout).toHaveBeenCalledWith({
+        text: "Ошибка при удалении слова",
+        type: "error",
+      });
+    });
+  });
+
+  // Группа 6: сохранение результатов всех слов тренировки в Firestore.
+  describe("сохранение результатов тренировки (finishTrainingWordsThunk)", () => {
+    it("рассчитывает и сохраняет прогресс для улучшения, сохранения и ухудшения", async () => {
+      const words = [
+        makeWord("upgrade-to-learned", { progress: 75 }),
+        makeWord("keep-progress", { progress: 50 }),
+        makeWord("downgrade-to-zero", { progress: 0 }),
+      ];
+      const store = createTestStore({ words });
+      const results = [
+        { wordId: "upgrade-to-learned", action: "upgrade" as const },
+        { wordId: "keep-progress", action: "keep" as const },
+        { wordId: "downgrade-to-zero", action: "downgrade" as const },
+      ];
+
+      // Запускаем thunk целиком: он читает слова из store, вычисляет новое
+      // состояние прогресса, сохраняет его через updateDoc и возвращает результаты.
+      const result = await store.dispatch(finishTrainingWordsThunk(results));
+
+      expect(result.type).toBe(finishTrainingWordsThunk.fulfilled.type);
+      expect(firestoreMocks.updateDoc).toHaveBeenCalledTimes(3);
+      expect(firestoreMocks.updateDoc).toHaveBeenNthCalledWith(
+        1,
+        "mock-word-doc-ref",
+        { progress: 100, status: "learned" },
+      );
+      expect(firestoreMocks.updateDoc).toHaveBeenNthCalledWith(
+        2,
+        "mock-word-doc-ref",
+        { progress: 50, status: "learning" },
+      );
+      expect(firestoreMocks.updateDoc).toHaveBeenNthCalledWith(
+        3,
+        "mock-word-doc-ref",
+        { progress: 0, status: "learning" },
+      );
+
+      // Проверяем также fulfilled-редьюсер: состояние Redux отражает
+      // сохранённые результаты, а не только вызовы Firestore.
+      expect(store.getState().dictionary.words).toMatchObject([
+        { id: "upgrade-to-learned", progress: 100, status: "learned" },
+        { id: "keep-progress", progress: 50, status: "learning" },
+        { id: "downgrade-to-zero", progress: 0, status: "learning" },
+      ]);
+      expect(notificationMock.showNotificationWithTimeout).toHaveBeenCalledWith({
+        text: "Результаты тренировки сохранены!",
+        type: "success",
+      });
+    });
+
+    it("отклоняет сохранение результатов и показывает ошибку при сбое Firestore", async () => {
+      const originalWords = [
+        makeWord("training-word", { progress: 50 }),
+      ];
+      const store = createTestStore({ words: originalWords });
+      firestoreMocks.updateDoc.mockRejectedValueOnce(
+        new Error("Firestore unavailable"),
+      );
+
+      const result = await store.dispatch(
+        finishTrainingWordsThunk([
+          { wordId: "training-word", action: "upgrade" },
+        ]),
+      );
+
+      // Отклонённый thunk не отправляет fulfilled-действие, поэтому локальный
+      // прогресс остаётся прежним и не расходится с неудачно обновлённым Firestore.
+      expect(result.type).toBe(finishTrainingWordsThunk.rejected.type);
+      expect(store.getState().dictionary.words).toEqual(originalWords);
+      expect(notificationMock.showNotificationWithTimeout).toHaveBeenCalledWith({
+        text: "Ошибка сохранения прогресса тренировки",
+        type: "error",
+      });
+    });
+  });
+
+  // Группа 7: генерация иллюстрации для слова, которое уже находится в словаре.
+  describe("генерация картинки для существующего слова (generateAndAttachImageThunk)", () => {
+    it("генерирует картинку, загружает её и прикрепляет URL к слову", async () => {
+      const originalWord = makeWord("existing-word", {
+        english: "Red Apple",
+        visualPrompt: "A red apple on a table",
+      });
+      const store = createTestStore({ words: [originalWord] });
+      const imageUrl = "https://images.example/generated-apple.png";
+      aiServiceMock.getImageForWord.mockResolvedValueOnce("base64-image");
+      supabaseMocks.uploadWordImage.mockResolvedValueOnce(imageUrl);
+
+      const result = await store.dispatch(
+        generateAndAttachImageThunk({
+          wordId: "existing-word",
+          english: "  Red Apple  ",
+          visualPrompt: "A red apple on a table",
+        }),
+      );
+
+      expect(result.type).toBe(generateAndAttachImageThunk.fulfilled.type);
+      expect(result.payload).toEqual({ wordId: "existing-word", imageUrl });
+      expect(aiServiceMock.getImageForWord).toHaveBeenCalledWith(
+        "A red apple on a table",
+        "  Red Apple  ",
+      );
+
+      // Имя файла формируется из очищенного английского слова и отметки времени.
+      const uploadedFileName =
+        supabaseMocks.uploadWordImage.mock.calls[0]?.[1];
+      expect(uploadedFileName).toMatch(/^red_apple_\d+$/);
+      expect(supabaseMocks.uploadWordImage).toHaveBeenCalledWith(
+        "base64-image",
+        uploadedFileName,
+      );
+
+      // После загрузки Firestore обновляется публичным URL картинки.
+      expect(firestoreMocks.updateDoc).toHaveBeenCalledWith(
+        "mock-word-doc-ref",
+        { imageUrl },
+      );
+      expect(store.getState().dictionary.words[0]).toMatchObject({
+        id: "existing-word",
+        imageUrl,
+      });
+      expect(store.getState().dictionary.status).toBe("idle");
+      expect(notificationMock.showNotificationWithTimeout).toHaveBeenCalledWith({
+        text: "Иллюстрация успешно создана!",
+        type: "success",
+      });
+    });
+
+    it("не меняет слово и отклоняет thunk, если генератор вернул пустой ответ", async () => {
+      const originalWord = makeWord("word-without-generated-image");
+      const store = createTestStore({ words: [originalWord] });
+      aiServiceMock.getImageForWord.mockResolvedValueOnce(null);
+
+      const result = await store.dispatch(
+        generateAndAttachImageThunk({
+          wordId: "word-without-generated-image",
+          english: originalWord.english,
+          visualPrompt: undefined,
+        }),
+      );
+
+      expect(result.type).toBe(generateAndAttachImageThunk.rejected.type);
+      expect(supabaseMocks.uploadWordImage).not.toHaveBeenCalled();
+      expect(firestoreMocks.updateDoc).not.toHaveBeenCalled();
+      expect(store.getState().dictionary.words[0]).toEqual(originalWord);
+      expect(store.getState().dictionary.status).toBe("failed");
+      expect(notificationMock.showNotificationWithTimeout).toHaveBeenCalledWith({
+        text: "Не удалось сгенерировать картинку",
+        type: "error",
+      });
+    });
+
+    it("не прикрепляет картинку, если Supabase не вернул ссылку после загрузки", async () => {
+      const originalWord = makeWord("word-with-upload-error");
+      const store = createTestStore({ words: [originalWord] });
+      aiServiceMock.getImageForWord.mockResolvedValueOnce("base64-image");
+      supabaseMocks.uploadWordImage.mockResolvedValueOnce(null);
+
+      const result = await store.dispatch(
+        generateAndAttachImageThunk({
+          wordId: "word-with-upload-error",
+          english: originalWord.english,
+          visualPrompt: undefined,
+        }),
+      );
+
+      expect(result.type).toBe(generateAndAttachImageThunk.rejected.type);
+      expect(supabaseMocks.uploadWordImage).toHaveBeenCalledOnce();
+      expect(firestoreMocks.updateDoc).not.toHaveBeenCalled();
+      expect(store.getState().dictionary.words[0]).toEqual(originalWord);
+      expect(store.getState().dictionary.status).toBe("failed");
     });
   });
 });
