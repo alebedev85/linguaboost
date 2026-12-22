@@ -1,55 +1,75 @@
 import { configureStore } from "@reduxjs/toolkit";
 import type { IWord } from "@/core/types";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
-// vi.hoisted создаёт моки до импорта dictionarySlice, потому что Vitest
-// поднимает объявления vi.mock выше импортов. Это даёт тестам доступ к тем же
-// функциям-мокам, которые будут вызваны внутри thunk'ов.
+// Минимальные контракты объектов Firestore, которые реально использует dictionarySlice.
+// Описываем их явно вместо `any`, чтобы TypeScript проверял структуру тестовых данных.
+interface FirestoreDocMock {
+  id: string;
+  data: () => Record<string, unknown>;
+}
+
+interface FirestoreSnapshotMock {
+  forEach: (callback: (document: FirestoreDocMock) => void) => void;
+}
+
+// vi.hoisted выполняется Vitest до поднятия vi.mock и импортов модулей.
+// Благодаря этому мы получаем ссылки на те же мок-функции, которые затем
+// подставляются в firebase/firestore и проверяются в expect(...).
 const firestoreMocks = vi.hoisted(() => ({
-  addDoc: vi.fn(),
-  collection: vi.fn(),
-  deleteDoc: vi.fn(),
-  doc: vi.fn(),
-  getDoc: vi.fn(),
-  getDocs: vi.fn(),
-  query: vi.fn(),
-  updateDoc: vi.fn(),
-  where: vi.fn(),
+  addDoc: vi.fn<(...args: unknown[]) => Promise<{ id: string }>>(),
+  collection: vi.fn<(...args: unknown[]) => unknown>(),
+  doc: vi.fn<(...args: unknown[]) => unknown>(),
+  getDocs: vi.fn<(...args: unknown[]) => Promise<FirestoreSnapshotMock>>(),
+  query: vi.fn<(...args: unknown[]) => unknown>(),
+  updateDoc: vi.fn<(...args: unknown[]) => Promise<void>>(),
+  where: vi.fn<(...args: unknown[]) => unknown>(),
 }));
+
+// Мок сервиса ИИ для генерации иллюстраций к словам.
+// Позволяет точно задавать base64-строку, null (ошибка генерации) или порядок вызовов.
 const aiServiceMock = vi.hoisted(() => ({
-  getImageForWord: vi.fn(),
+  getImageForWord: vi.fn<
+    (visualPrompt: string | undefined, english: string) => Promise<string | null>
+  >(),
 }));
+
+// Мок хранилища Supabase для загрузки сгенерированных картинок по base64 и имени файла.
 const supabaseMocks = vi.hoisted(() => ({
-  deleteWordImage: vi.fn(),
-  uploadWordImage: vi.fn(),
+  uploadWordImage: vi.fn<
+    (base64Image: string, fileName: string) => Promise<string | null>
+  >(),
 }));
+
+// Мок action creator'а уведомлений из uiSlice.
+// Возвращает простое синхронное действие без реального setTimeout, чтобы тесты
+// не зависели от таймеров и быстро проверяли текст и тип уведомления.
 const notificationMock = vi.hoisted(() => ({
   showNotificationWithTimeout: vi.fn(
     (payload: {
       text: string;
       type: "success" | "error" | "warning" | "info";
     }) => ({
-      type: "ui/testNotification",
+      type: "ui/testNotification" as const,
       payload,
     }),
   ),
 }));
 
-// Подменяем экземпляр Firebase, чтобы модуль словаря мог импортироваться
-// без конфигурации реального проекта Firebase.
+// Подменяем модуль инициализации Firebase пустым объектом `db`, чтобы импорт
+// dictionarySlice не требовал реальных ключей и сетевого подключения.
 vi.mock("@/core/firebase", () => ({ db: {} }));
-// Генерация картинок в тестах управляется вручную через aiServiceMock.
+
+// Подменяем сервисы генерации картинок, загрузки файлов, SDK Firestore и uiSlice.
 vi.mock("@/core/services/aiService", () => ({
   aiService: aiServiceMock,
 }));
-// Загрузка картинки в Supabase также заменена управляемым мок-ответом.
 vi.mock("@/core/supabase", () => supabaseMocks);
-// Все используемые срезом функции Firestore заменены функциями из firestoreMocks.
 vi.mock("firebase/firestore", () => firestoreMocks);
-// Не запускаем таймер уведомления на три секунды: для тестов возвращаем
-// обычное Redux-действие, которое можно безопасно обработать тестовым store.
 vi.mock("./uiSlice", () => notificationMock);
 
+// Импортируем редьюсеры и thunk'и уже после объявления vi.mock,
+// чтобы внутри них гарантированно использовались замоканные зависимости.
 import authReducer, { setUser } from "./authSlice";
 import dictionaryReducer, {
   addProfile,
@@ -65,36 +85,42 @@ interface TestUIState {
   notification: null;
 }
 
-// Store должен содержать ui-срез, чтобы его форма совпадала с RootState,
-// который ожидают thunk'и. Само состояние интерфейса здесь не проверяется,
-// поэтому reducer оставляет переданное состояние без изменений.
+// Заглушка UI-редьюсера: thunk'ам из dictionarySlice нужна корректная форма
+// корневого стейта (RootState), но сам UI-стейт в этих тестах не меняется.
 function testUIReducer(
   state: TestUIState = { activeTab: "learn", notification: null },
 ): TestUIState {
   return state;
 }
 
-function makeWord(id: string, progress = 0): IWord {
+// Фабрика тестовых слов с предсказуемыми значениями по умолчанию и поддержкой
+// точечного переопределения любых полей через `overrides`.
+function makeWord(id: string, overrides: Partial<IWord> = {}): IWord {
+  const progress = overrides.progress ?? 0;
+
   return {
     id,
-    // Остальные обязательные поля нужны, чтобы объект соответствовал IWord.
     english: `word-${id}`,
     russian: `слово-${id}`,
     context: `Пример ${id}`,
     progress,
-    // По правилам приложения слово со 100% прогресса считается изученным.
-    status: progress >= 100 ? "learned" : "learning",
-    // Фиксированная дата делает тестовые данные предсказуемыми.
+    // По доменным правилам слово со 100% прогресса помечается как изученное (`learned`),
+    // если статус не задан явно через overrides.
+    status: overrides.status ?? (progress >= 100 ? "learned" : "learning"),
     createdAt: "2026-01-01T00:00:00.000Z",
+    ...overrides,
   };
 }
 
-function createTestStore(options: {
+interface CreateTestStoreOptions {
   userId?: string | null;
+  email?: string;
   words?: IWord[];
-} = {}) {
-  // Собираем из настоящих редьюсеров минимальный store с той же структурой,
-  // которую thunk'и ожидают в приложении: auth, dictionary, ui и training.
+}
+
+// Собирает изолированный Redux store для каждого теста, чтобы состояние
+// предыдущего сценария никогда не утекало в следующий.
+function createTestStore(options: CreateTestStoreOptions = {}) {
   const store = configureStore({
     reducer: {
       auth: authReducer,
@@ -103,31 +129,36 @@ function createTestStore(options: {
       training: trainingReducer,
     },
   });
-  // По умолчанию тест запускается от авторизованного пользователя.
-  // null позволяет явно проверить поведение без пользователя.
+
+  // По умолчанию подставляем авторизованного пользователя `"user-1"`.
+  // Передача `userId: null` позволяет протестировать ветку неавторизованного доступа.
   const userId = options.userId === undefined ? "user-1" : options.userId;
 
-  // Thunk'и получают uid через getState().auth.user, поэтому устанавливаем
-  // пользователя настоящим action creator'ом из authSlice.
   if (userId !== null) {
     store.dispatch(
-      setUser({ uid: userId, email: "user@example.com", isAnonymous: false }),
+      setUser({
+        uid: userId,
+        email: options.email ?? "user@example.com",
+        isAnonymous: false,
+      }),
     );
   }
 
-  // Некоторые сценарии требуют заранее заполненного словаря. Добавляем слова
-  // готовым fulfilled-действием, чтобы не запускать отдельный запрос Firestore.
+  // Если тесту нужен уже заполненный словарь, кладём слова через готовое
+  // fulfilled-действие без реального асинхронного запроса в Firestore.
   if (options.words) {
-    store.dispatch(fetchWordsThunk.fulfilled(options.words, "seed-words"));
+    store.dispatch(
+      fetchWordsThunk.fulfilled(options.words, "seed-request-id"),
+    );
   }
 
   return store;
 }
 
-function makeFirestoreSnapshot(words: IWord[]) {
-  // Эмулируем только используемую thunk'ом часть Firestore QuerySnapshot:
-  // каждый документ имеет id и data(), возвращающий поля слова без id.
-  const documents = words.map((word) => ({
+// Преобразует массив слов в объект, похожий на Firestore QuerySnapshot,
+// где данные документа отдаются через `data()`, а идентификатор лежит в `doc.id`.
+function makeFirestoreSnapshot(words: IWord[]): FirestoreSnapshotMock {
+  const documents: FirestoreDocMock[] = words.map((word) => ({
     id: word.id,
     data: () => ({
       english: word.english,
@@ -142,15 +173,16 @@ function makeFirestoreSnapshot(words: IWord[]) {
   }));
 
   return {
-    forEach(callback: (document: (typeof documents)[number]) => void) {
+    forEach(callback) {
       documents.forEach(callback);
     },
   };
 }
 
+// "Отложенный" Promise позволяет вручную управлять моментом завершения запроса:
+// сначала проверить промежуточное состояние (например, `status === "loading"`),
+// а затем вызвать `resolve(...)` и проверить итоговый результат.
 function createDeferred<T>() {
-  // Даёт тесту самому выбрать момент ответа Firestore: сначала проверить
-  // состояние loading, затем разрешить Promise и проверить загруженные данные.
   let resolve!: (value: T) => void;
   const promise = new Promise<T>((resolvePromise) => {
     resolve = resolvePromise;
@@ -159,349 +191,373 @@ function createDeferred<T>() {
   return { promise, resolve };
 }
 
+// Перед каждым тестом полностью сбрасываем историю вызовов и реализации моков,
+// а затем задаём базовые успешные заглушки для типовых операций.
 beforeEach(() => {
-  // Сбрасываем и историю вызовов, и ответы моков, чтобы предыдущий тест
-  // не мог повлиять на следующий.
   vi.resetAllMocks();
-  // После сброса возвращаем заглушку, заменяющую реальный таймер уведомления.
+
   notificationMock.showNotificationWithTimeout.mockImplementation((payload) => ({
-    type: "ui/testNotification",
+    type: "ui/testNotification" as const,
     payload,
   }));
 
-  // Настраиваем типичные результаты построения Firestore-запроса.
-  firestoreMocks.collection.mockReturnValue("words-collection");
-  firestoreMocks.where.mockReturnValue("user-filter");
-  firestoreMocks.query.mockReturnValue("words-query");
-  firestoreMocks.doc.mockReturnValue("word-document");
-  // Firestore updateDoc завершается успешно и не возвращает значения.
+  firestoreMocks.collection.mockReturnValue("mock-words-collection");
+  firestoreMocks.where.mockReturnValue("mock-user-filter");
+  firestoreMocks.query.mockReturnValue("mock-words-query");
+  firestoreMocks.doc.mockReturnValue("mock-word-doc-ref");
   firestoreMocks.updateDoc.mockResolvedValue(undefined);
-  // По умолчанию Supabase возвращает ссылку на загруженное изображение.
-  // Тесты могут заменить её для конкретного сценария.
   supabaseMocks.uploadWordImage.mockResolvedValue(
     "https://images.example/word.png",
   );
 });
 
-afterEach(() => {
-  // Очищаем историю вызовов после теста, чтобы её нельзя было случайно
-  // использовать при отладке или добавлении последующих сценариев.
-  vi.clearAllMocks();
-});
-
 describe("срез словаря", () => {
-  it("обрезает пробелы в имени нового профиля и очищает его слова", () => {
-    // Загружаем исходное слово через fulfilled-действие thunk'а.
-    // Сам thunk не запускается: редьюсер получает только готовое действие,
-    // поэтому Firestore и другие внешние сервисы не вызываются.
-    const initialState = dictionaryReducer(
-      undefined,
-      fetchWordsThunk.fulfilled([makeWord("1")], "request-1"),
-    );
+  // Группа 1: синхронные редьюсеры. Вызываются напрямую без dispatch thunk'ов
+  // и без обращения к внешним сервисам.
+  describe("профили и прогресс", () => {
+    it("обрезает пробелы в имени нового профиля и очищает его слова", () => {
+      // Инициализируем стейт со словом, чтобы убедиться, что создание нового профиля
+      // сбрасывает список слов под пустой новый профиль.
+      const initialState = dictionaryReducer(
+        undefined,
+        fetchWordsThunk.fulfilled([makeWord("1")], "request-1"),
+      );
 
-    // Имя профиля передаётся с пробелами по краям.
-    // Новый профиль должен сохраниться без них, стать текущим,
-    // а прежние слова должны быть очищены.
-    const nextState = dictionaryReducer(initialState, addProfile("  Работа  "));
+      // 1. Создание нового профиля с пробелами по краям.
+      const nextState = dictionaryReducer(initialState, addProfile("  Работа  "));
 
-    expect(nextState.profiles).toEqual(["Основной профиль", "Работа"]);
-    expect(nextState.currentProfile).toBe("Работа");
-    expect(nextState.words).toEqual([]);
+      expect(nextState.profiles).toEqual(["Основной профиль", "Работа"]);
+      expect(nextState.currentProfile).toBe("Работа");
+      expect(nextState.words).toEqual([]);
 
-    // Повторное добавление того же профиля после обрезки пробелов
-    // не должно сбрасывать список слов.
-    const duplicateState = dictionaryReducer(
-      { ...nextState, words: [makeWord("2")] },
-      addProfile(" Работа "),
-    );
-    expect(duplicateState.words).toEqual([makeWord("2")]);
+      // 2. Повторное добавление того же профиля (с учётом trim) не должно дублировать
+      // его и не должно затирать уже добавленные в профиль слова.
+      const duplicateState = dictionaryReducer(
+        { ...nextState, words: [makeWord("2")] },
+        addProfile(" Работа "),
+      );
+      expect(duplicateState.words).toEqual([makeWord("2")]);
 
-    // Пустое после обрезки имя игнорируется и не добавляет профиль.
-    const emptyNameState = dictionaryReducer(
-      duplicateState,
-      addProfile("   "),
-    );
-    expect(emptyNameState.profiles).toEqual(nextState.profiles);
-  });
+      // 3. Строка только из пробелов после trim пуста и должна игнорироваться.
+      const emptyNameState = dictionaryReducer(
+        duplicateState,
+        addProfile("   "),
+      );
+      expect(emptyNameState.profiles).toEqual(nextState.profiles);
+    });
 
-  it("меняет прогресс шагами по 25, ограничивает его и обновляет статус", () => {
-    const words = [
-      // Улучшение с 75% проверяет верхнюю границу и переход в «изучено».
-      makeWord("upgrade-to-learned", 75),
-      // Ухудшение с 0% проверяет нижнюю границу.
-      makeWord("downgrade-to-zero", 0),
-      // Обычное улучшение должно прибавить ровно 25%.
-      makeWord("upgrade", 25),
-      // Для этого слова результата нет — оно должно остаться без изменений.
-      makeWord("untouched", 50),
-    ];
-    // fulfilled-действие задаёт исходный список так, как будто слова уже
-    // загружены; сам запрос к Firestore здесь не выполняется.
-    const state = dictionaryReducer(
-      undefined,
-      fetchWordsThunk.fulfilled(words, "request-1"),
-    );
-    const results = [
-      // Прогресс должен вырасти до 100%, а статус стать «изучено».
-      { wordId: "upgrade-to-learned", action: "upgrade" as const },
-      // Прогресс не должен стать отрицательным после ухудшения.
-      { wordId: "downgrade-to-zero", action: "downgrade" as const },
-      // Проверяем обычное увеличение с 25% до 50%.
-      { wordId: "upgrade", action: "upgrade" as const },
-    ];
+    it("меняет прогресс шагами по 25, ограничивает его и обновляет статус", () => {
+      // Подготавливаем 4 граничных кейса для проверки расчёта прогресса и статуса.
+      const words = [
+        makeWord("upgrade-to-learned", { progress: 75 }), // 75 + 25 = 100 -> "learned"
+        makeWord("downgrade-to-zero", { progress: 0 }), // 0 - 25 -> зажимается до 0
+        makeWord("upgrade", { progress: 25 }), // 25 + 25 = 50 -> "learning"
+        makeWord("untouched", { progress: 50 }), // нет в results -> не меняется
+      ];
+      const state = dictionaryReducer(
+        undefined,
+        fetchWordsThunk.fulfilled(words, "request-1"),
+      );
+      const results = [
+        { wordId: "upgrade-to-learned", action: "upgrade" as const },
+        { wordId: "downgrade-to-zero", action: "downgrade" as const },
+        { wordId: "upgrade", action: "upgrade" as const },
+      ];
 
-    // Обрабатываем результат завершённой тренировки через редьюсер.
-    // Это проверяет обновление состояния без запуска асинхронного thunk'а.
-    const nextState = dictionaryReducer(
-      state,
-      finishTrainingWordsThunk.fulfilled(results, "request-2", results),
-    );
+      // Передаём готовый fulfilled-результат тренировки напрямую в редьюсер.
+      const nextState = dictionaryReducer(
+        state,
+        finishTrainingWordsThunk.fulfilled(results, "request-2", results),
+      );
 
-    // Проверяем граничные значения, расчёт шага и то,
-    // что слово без результата тренировки не изменилось.
-    expect(nextState.words).toMatchObject([
-      { id: "upgrade-to-learned", progress: 100, status: "learned" },
-      { id: "downgrade-to-zero", progress: 0, status: "learning" },
-      { id: "upgrade", progress: 50, status: "learning" },
-      { id: "untouched", progress: 50, status: "learning" },
-    ]);
-  });
-
-  it("загружает слова текущего пользователя и показывает состояние загрузки", async () => {
-    // В ответе Firestore документы намеренно идут в обратном порядке:
-    // thunk должен сам отсортировать их от новых к старым.
-    const newestWord = makeWord("newest", 25);
-    newestWord.createdAt = "2026-02-01T00:00:00.000Z";
-    const oldestWord = makeWord("oldest", 0);
-    oldestWord.createdAt = "2026-01-01T00:00:00.000Z";
-    const firestoreResponse = createDeferred<
-      ReturnType<typeof makeFirestoreSnapshot>
-    >();
-    firestoreMocks.getDocs.mockReturnValue(firestoreResponse.promise);
-    // В store есть авторизованный пользователь user-1; именно его uid
-    // должен попасть в условие Firestore-запроса.
-    const store = createTestStore();
-
-    // dispatch запускает весь thunk: он отправляет pending и начинает запрос.
-    // Promise запроса пока не разрешён, поэтому можно проверить промежуточный
-    // статус загрузки до получения документов.
-    const request = store.dispatch(fetchWordsThunk());
-    expect(store.getState().dictionary.status).toBe("loading");
-
-    // Имитируем ответ Firestore с двумя документами и ожидаем завершения thunk.
-    firestoreResponse.resolve(makeFirestoreSnapshot([oldestWord, newestWord]));
-    const result = await request;
-
-    // fulfilled подтверждает успешное завершение thunk'а.
-    expect(result.type).toBe(fetchWordsThunk.fulfilled.type);
-    // Проверяем, что запрос читает коллекцию words и выбирает документы
-    // только текущего пользователя, после чего передаёт запрос в getDocs.
-    expect(firestoreMocks.collection).toHaveBeenCalledWith({}, "words");
-    expect(firestoreMocks.where).toHaveBeenCalledWith(
-      "userId",
-      "==",
-      "user-1",
-    );
-    expect(firestoreMocks.getDocs).toHaveBeenCalledWith("words-query");
-    // После успеха статус возвращается в idle, а слова лежат в правильном
-    // порядке: сначала newest, хотя в фикстуре он был вторым.
-    expect(store.getState().dictionary).toMatchObject({
-      status: "idle",
-      words: [{ id: "newest" }, { id: "oldest" }],
+      expect(nextState.words).toMatchObject([
+        { id: "upgrade-to-learned", progress: 100, status: "learned" },
+        { id: "downgrade-to-zero", progress: 0, status: "learning" },
+        { id: "upgrade", progress: 50, status: "learning" },
+        { id: "untouched", progress: 50, status: "learning" },
+      ]);
     });
   });
 
-  it("отклоняет загрузку слов, если пользователь не авторизован", async () => {
-    // Создаём store без пользователя — uid в auth-состоянии будет отсутствовать.
-    const store = createTestStore({ userId: null });
+  // Группа 2: загрузка слов из Firestore через fetchWordsThunk.
+  describe("загрузка слов (fetchWordsThunk)", () => {
+    it("загружает слова текущего пользователя и показывает состояние загрузки", async () => {
+      // Кладём слова в снапшоте в обратном порядке (сначала старое, потом новое),
+      // чтобы проверить, что thunk сортирует их от новых к старым.
+      const newestWord = makeWord("newest", {
+        progress: 25,
+        createdAt: "2026-02-01T00:00:00.000Z",
+      });
+      const oldestWord = makeWord("oldest", {
+        progress: 0,
+        createdAt: "2026-01-01T00:00:00.000Z",
+      });
+      const firestoreResponse = createDeferred<FirestoreSnapshotMock>();
+      firestoreMocks.getDocs.mockReturnValue(firestoreResponse.promise);
 
-    // Проверяем реальный thunk: без uid он должен отклонить запрос до обращения
-    // к Firestore и перевести статус словаря в failed.
-    const result = await store.dispatch(fetchWordsThunk());
+      const store = createTestStore({ userId: "user-1" });
+      const request = store.dispatch(fetchWordsThunk());
 
-    expect(result.type).toBe(fetchWordsThunk.rejected.type);
-    expect(result.payload).toBe("Пользователь не авторизован");
-    expect(firestoreMocks.getDocs).not.toHaveBeenCalled();
-    expect(store.getState().dictionary.status).toBe("failed");
+      // Пока Promise от getDocs ещё не разрешён, статус должен быть "loading".
+      expect(store.getState().dictionary.status).toBe("loading");
+
+      // Разрешаем запрос и ждём завершения thunk'а.
+      firestoreResponse.resolve(makeFirestoreSnapshot([oldestWord, newestWord]));
+      const result = await request;
+
+      expect(result.type).toBe(fetchWordsThunk.fulfilled.type);
+      expect(firestoreMocks.collection).toHaveBeenCalledWith({}, "words");
+      expect(firestoreMocks.where).toHaveBeenCalledWith(
+        "userId",
+        "==",
+        "user-1",
+      );
+      expect(firestoreMocks.getDocs).toHaveBeenCalledWith("mock-words-query");
+      expect(store.getState().dictionary).toMatchObject({
+        status: "idle",
+        words: [{ id: "newest" }, { id: "oldest" }],
+      });
+    });
+
+    it("отклоняет загрузку слов, если пользователь не авторизован", async () => {
+      // В стейте auth нет пользователя (`userId: null`).
+      const store = createTestStore({ userId: null });
+      const result = await store.dispatch(fetchWordsThunk());
+
+      // Запрос должен завершиться ошибкой до обращения к Firestore.
+      expect(result.type).toBe(fetchWordsThunk.rejected.type);
+      expect(result.payload).toBe("Пользователь не авторизован");
+      expect(firestoreMocks.getDocs).not.toHaveBeenCalled();
+      expect(store.getState().dictionary.status).toBe("failed");
+    });
+
+    it("переводит словарь в failed при ошибке Firestore getDocs", async () => {
+      // Эмулируем сетевую/серверную ошибку Firestore при чтении коллекции.
+      firestoreMocks.getDocs.mockRejectedValueOnce(
+        new Error("Firestore unavailable"),
+      );
+      const store = createTestStore({ userId: "user-1" });
+
+      const result = await store.dispatch(fetchWordsThunk());
+
+      expect(result.type).toBe(fetchWordsThunk.rejected.type);
+      expect(store.getState().dictionary.status).toBe("failed");
+    });
   });
 
-  it("сохраняет слово без изображения и обрезает пробелы в полях", async () => {
-    // Firestore вернёт этот id после добавления документа.
-    firestoreMocks.addDoc.mockResolvedValue({ id: "saved-word" });
-    const store = createTestStore();
+  // Группа 3: добавление нового слова, опциональная генерация картинки и обработка ошибок.
+  describe("сохранение слов (saveWordThunk)", () => {
+    it("сохраняет слово без изображения и обрезает пробелы в полях", async () => {
+      firestoreMocks.addDoc.mockResolvedValueOnce({ id: "saved-word" });
+      const store = createTestStore({ userId: "user-1" });
 
-    // needImage не задан, поэтому генерация картинки должна быть пропущена.
-    // Пробелы в текстовых полях должны удалиться перед записью.
-    const result = await store.dispatch(
-      saveWordThunk({
-        english: "  apple  ",
-        russian: "  яблоко  ",
-        context: "  I ate an apple.  ",
-      }),
-    );
+      // Флаг `needImage` не передан — генерация изображения вызываться не должна.
+      const result = await store.dispatch(
+        saveWordThunk({
+          english: "  apple  ",
+          russian: "  яблоко  ",
+          context: "  I ate an apple.  ",
+        }),
+      );
 
-    // Успешный результат thunk'а подтверждает, что запись завершилась.
-    expect(result.type).toBe(saveWordThunk.fulfilled.type);
-    // Проверяем именно отправленные в Firestore данные: uid владельца,
-    // очищенные текстовые значения и значения по умолчанию нового слова.
-    expect(firestoreMocks.addDoc).toHaveBeenCalledWith(
-      "words-collection",
-      expect.objectContaining({
-        userId: "user-1",
+      expect(result.type).toBe(saveWordThunk.fulfilled.type);
+      expect(firestoreMocks.addDoc).toHaveBeenCalledWith(
+        "mock-words-collection",
+        expect.objectContaining({
+          userId: "user-1",
+          english: "apple",
+          russian: "яблоко",
+          context: "I ate an apple.",
+          imageUrl: "",
+          progress: 0,
+          status: "learning",
+        }),
+      );
+      expect(aiServiceMock.getImageForWord).not.toHaveBeenCalled();
+      expect(store.getState().dictionary.words[0]).toMatchObject({
+        id: "saved-word",
         english: "apple",
         russian: "яблоко",
         context: "I ate an apple.",
         imageUrl: "",
         progress: 0,
         status: "learning",
-      }),
-    );
-    // При отсутствии needImage сервис генерации не должен вызываться вовсе.
-    expect(aiServiceMock.getImageForWord).not.toHaveBeenCalled();
-    // fulfilled-редьюсер добавляет новое слово в начало списка и удаляет
-    // служебное поле isImageFailed из сохранённого состояния.
-    expect(store.getState().dictionary.words[0]).toMatchObject({
-      id: "saved-word",
-      english: "apple",
-      russian: "яблоко",
-      context: "I ate an apple.",
-      imageUrl: "",
-      progress: 0,
-      status: "learning",
-    });
-    // Успешное сохранение должно запросить уведомление об успехе.
-    expect(notificationMock.showNotificationWithTimeout).toHaveBeenCalledWith({
-      text: "Слово успешно добавлено!",
-      type: "success",
-    });
-  });
-
-  it("генерирует и сохраняет изображение вместе со словом", async () => {
-    // Подготавливаем последовательные ответы: AI возвращает base64,
-    // Supabase загружает его и возвращает публичный URL, Firestore — id слова.
-    firestoreMocks.addDoc.mockResolvedValue({ id: "word-with-image" });
-    aiServiceMock.getImageForWord.mockResolvedValue("base64-image");
-    supabaseMocks.uploadWordImage.mockResolvedValue(
-      "https://images.example/apple.png",
-    );
-    const store = createTestStore();
-
-    // Передаём visualPrompt и включаем генерацию изображения.
-    const result = await store.dispatch(
-      saveWordThunk({
-        english: "  Red Apple  ",
-        russian: "Красное яблоко",
-        context: "A red apple.",
-        needImage: true,
-        visualPrompt: "A red apple on a table",
-      }),
-    );
-
-    // Внешние шаги выполнены по цепочке: AI получает исходные аргументы,
-    // имя файла очищается до безопасного вида, а результат сохраняется в слове.
-    expect(result.type).toBe(saveWordThunk.fulfilled.type);
-    expect(aiServiceMock.getImageForWord).toHaveBeenCalledWith(
-      "A red apple on a table",
-      "  Red Apple  ",
-    );
-    expect(supabaseMocks.uploadWordImage).toHaveBeenCalledWith(
-      "base64-image",
-      "red_apple",
-    );
-    // Проверяем, что Firestore получает готовый URL, а не base64-данные.
-    expect(firestoreMocks.addDoc).toHaveBeenCalledWith(
-      "words-collection",
-      expect.objectContaining({
-        english: "Red Apple",
-        imageUrl: "https://images.example/apple.png",
-      }),
-    );
-    // Проверяем и состояние Redux после fulfilled-действия: картинка прикреплена
-    // к новому слову в словаре.
-    expect(store.getState().dictionary.words[0].imageUrl).toBe(
-      "https://images.example/apple.png",
-    );
-  });
-
-  it("сохраняет слово, даже если генерация изображения не удалась", async () => {
-    // AI вернёт пустой результат вместо изображения, но Firestore всё равно
-    // должен успешно создать документ слова.
-    firestoreMocks.addDoc.mockResolvedValue({ id: "word-without-image" });
-    aiServiceMock.getImageForWord.mockResolvedValue(null);
-    const store = createTestStore();
-
-    const result = await store.dispatch(
-      saveWordThunk({
-        english: "tree",
-        russian: "дерево",
-        context: "A tall tree.",
-        needImage: true,
-      }),
-    );
-
-    // Ошибка необязательного шага генерации не должна отменять сохранение слова.
-    expect(result.type).toBe(saveWordThunk.fulfilled.type);
-    expect(firestoreMocks.addDoc).toHaveBeenCalledWith(
-      "words-collection",
-      expect.objectContaining({ english: "tree", imageUrl: "" }),
-    );
-    expect(store.getState().dictionary.words[0].id).toBe("word-without-image");
-    // Пользователь должен получить предупреждение, а не сообщение об ошибке
-    // сохранения: само слово добавлено, не удалось только изображение.
-    expect(notificationMock.showNotificationWithTimeout).toHaveBeenCalledWith({
-      text: "Слово добавлено, но картинка не сгенерировалась",
-      type: "warning",
-    });
-  });
-
-  it("переключает статус слова в обе стороны и сохраняет изменения", async () => {
-    // Начинаем с существующего слова в состоянии словаря и подменяем ссылку
-    // на соответствующий документ Firestore.
-    const store = createTestStore({ words: [makeWord("toggle-me", 50)] });
-    firestoreMocks.doc.mockReturnValue("word-document");
-
-    // Слова в процессе изучения переходят в изученные со 100% прогрессом.
-    const learnedResult = await store.dispatch(
-      toggleWordStatusThunk("toggle-me"),
-    );
-    expect(learnedResult.type).toBe(toggleWordStatusThunk.fulfilled.type);
-    expect(firestoreMocks.updateDoc).toHaveBeenNthCalledWith(
-      1,
-      "word-document",
-      { status: "learned", progress: 100 },
-    );
-    // После успешного ответа fulfilled-редьюсер обновляет локальное состояние.
-    expect(store.getState().dictionary.words[0]).toMatchObject({
-      status: "learned",
-      progress: 100,
+      });
+      expect(notificationMock.showNotificationWithTimeout).toHaveBeenCalledWith({
+        text: "Слово успешно добавлено!",
+        type: "success",
+      });
     });
 
-    // Повторное переключение возвращает слово в обучение и сбрасывает прогресс.
-    const learningResult = await store.dispatch(
-      toggleWordStatusThunk("toggle-me"),
-    );
-    expect(learningResult.type).toBe(toggleWordStatusThunk.fulfilled.type);
-    expect(firestoreMocks.updateDoc).toHaveBeenNthCalledWith(
-      2,
-      "word-document",
-      { status: "learning", progress: 0 },
-    );
-    expect(store.getState().dictionary.words[0]).toMatchObject({
-      status: "learning",
-      progress: 0,
+    it("генерирует и сохраняет изображение вместе со словом", async () => {
+      // Фиксируем порядок вызовов внешних сервисов: сначала ИИ, затем Supabase.
+      const callOrder: string[] = [];
+
+      firestoreMocks.addDoc.mockResolvedValueOnce({ id: "word-with-image" });
+      aiServiceMock.getImageForWord.mockImplementationOnce(async () => {
+        callOrder.push("ai");
+        return "base64-image";
+      });
+      supabaseMocks.uploadWordImage.mockImplementationOnce(async () => {
+        callOrder.push("supabase");
+        return "https://images.example/apple.png";
+      });
+
+      const store = createTestStore({ userId: "user-1" });
+
+      const result = await store.dispatch(
+        saveWordThunk({
+          english: "  Red Apple  ",
+          russian: "Красное яблоко",
+          context: "A red apple.",
+          needImage: true,
+          visualPrompt: "A red apple on a table",
+        }),
+      );
+
+      expect(result.type).toBe(saveWordThunk.fulfilled.type);
+      expect(callOrder).toEqual(["ai", "supabase"]);
+      expect(aiServiceMock.getImageForWord).toHaveBeenCalledWith(
+        "A red apple on a table",
+        "  Red Apple  ",
+      );
+      // Имя файла для Supabase нормализуется в нижний регистр с подчёркиванием.
+      expect(supabaseMocks.uploadWordImage).toHaveBeenCalledWith(
+        "base64-image",
+        "red_apple",
+      );
+      // В Firestore записывается публичный URL картинки из Supabase, а не raw base64.
+      expect(firestoreMocks.addDoc).toHaveBeenCalledWith(
+        "mock-words-collection",
+        expect.objectContaining({
+          english: "Red Apple",
+          imageUrl: "https://images.example/apple.png",
+        }),
+      );
+      expect(store.getState().dictionary.words[0].imageUrl).toBe(
+        "https://images.example/apple.png",
+      );
+    });
+
+    it("сохраняет слово, даже если генерация изображения не удалась", async () => {
+      // Если картинка не сгенерировалась, слово всё равно должно сохраниться в словарь,
+      // но с пустым `imageUrl` и предупреждающим уведомлением (`warning`).
+      firestoreMocks.addDoc.mockResolvedValueOnce({ id: "word-without-image" });
+      aiServiceMock.getImageForWord.mockResolvedValueOnce(null);
+      const store = createTestStore({ userId: "user-1" });
+
+      const result = await store.dispatch(
+        saveWordThunk({
+          english: "tree",
+          russian: "дерево",
+          context: "A tall tree.",
+          needImage: true,
+        }),
+      );
+
+      expect(result.type).toBe(saveWordThunk.fulfilled.type);
+      expect(supabaseMocks.uploadWordImage).not.toHaveBeenCalled();
+      expect(firestoreMocks.addDoc).toHaveBeenCalledWith(
+        "mock-words-collection",
+        expect.objectContaining({ english: "tree", imageUrl: "" }),
+      );
+      expect(store.getState().dictionary.words[0].id).toBe("word-without-image");
+      expect(notificationMock.showNotificationWithTimeout).toHaveBeenCalledWith({
+        text: "Слово добавлено, но картинка не сгенерировалась",
+        type: "warning",
+      });
+    });
+
+    it("отклоняет сохранение при ошибке Firestore addDoc и не добавляет слово в стейт", async () => {
+      // Сохраняем исходный список слов, чтобы убедиться, что при ошибке записи
+      // он остаётся нетронутым и не появляется уведомление об успехе.
+      const initialWords = [makeWord("existing", { progress: 25 })];
+      firestoreMocks.addDoc.mockRejectedValueOnce(new Error("Permission denied"));
+      const store = createTestStore({ userId: "user-1", words: initialWords });
+
+      const result = await store.dispatch(
+        saveWordThunk({
+          english: "broken",
+          russian: "сломанный",
+          context: "Broken word.",
+        }),
+      );
+
+      expect(result.type).toBe(saveWordThunk.rejected.type);
+      expect(store.getState().dictionary.words).toEqual(initialWords);
+      expect(notificationMock.showNotificationWithTimeout).not.toHaveBeenCalledWith(
+        expect.objectContaining({ type: "success" }),
+      );
     });
   });
 
-  it("не переключает статус, если слова нет в состоянии словаря", async () => {
-    // Store авторизован, но не содержит слово с указанным id.
-    const store = createTestStore();
+  // Группа 4: переключение статуса слова между «в процессе» и «изучено».
+  describe("переключение статуса (toggleWordStatusThunk)", () => {
+    it("переключает статус слова в обе стороны и сохраняет изменения", async () => {
+      const store = createTestStore({
+        words: [makeWord("toggle-me", { progress: 50 })],
+      });
 
-    // Thunk должен вернуть rejected-результат до создания ссылки на документ
-    // и не пытаться обновить Firestore.
-    const result = await store.dispatch(toggleWordStatusThunk("missing-word"));
+      // Первый вызов переводит слово из обучения в изученное (progress -> 100, status -> "learned").
+      const learnedResult = await store.dispatch(
+        toggleWordStatusThunk("toggle-me"),
+      );
+      expect(learnedResult.type).toBe(toggleWordStatusThunk.fulfilled.type);
+      expect(firestoreMocks.updateDoc).toHaveBeenNthCalledWith(
+        1,
+        "mock-word-doc-ref",
+        { status: "learned", progress: 100 },
+      );
+      expect(store.getState().dictionary.words[0]).toMatchObject({
+        status: "learned",
+        progress: 100,
+      });
 
-    expect(result.type).toBe(toggleWordStatusThunk.rejected.type);
-    expect(result.payload).toBe("Слово не найдено в стейте");
-    expect(firestoreMocks.updateDoc).not.toHaveBeenCalled();
+      // Второй вызов возвращает слово обратно в обучение и сбрасывает прогресс в 0.
+      const learningResult = await store.dispatch(
+        toggleWordStatusThunk("toggle-me"),
+      );
+      expect(learningResult.type).toBe(toggleWordStatusThunk.fulfilled.type);
+      expect(firestoreMocks.updateDoc).toHaveBeenNthCalledWith(
+        2,
+        "mock-word-doc-ref",
+        { status: "learning", progress: 0 },
+      );
+      expect(store.getState().dictionary.words[0]).toMatchObject({
+        status: "learning",
+        progress: 0,
+      });
+    });
+
+    it("не переключает статус, если слова нет в состоянии словаря", async () => {
+      // Словарь пуст — thunk должен вернуть rejected и не вызывать `updateDoc`.
+      const store = createTestStore({ userId: "user-1" });
+
+      const result = await store.dispatch(toggleWordStatusThunk("missing-word"));
+
+      expect(result.type).toBe(toggleWordStatusThunk.rejected.type);
+      expect(result.payload).toBe("Слово не найдено в стейте");
+      expect(firestoreMocks.updateDoc).not.toHaveBeenCalled();
+    });
+
+    it("не меняет статус слова в стейте, если Firestore updateDoc вернул ошибку", async () => {
+      // Если обновление документа в Firestore упало, локальный стейт должен остаться
+      // в прежнем состоянии без ложного переключения статуса.
+      const store = createTestStore({
+        words: [makeWord("toggle-error", { progress: 50, status: "learning" })],
+      });
+      firestoreMocks.updateDoc.mockRejectedValueOnce(new Error("Network failure"));
+
+      const result = await store.dispatch(
+        toggleWordStatusThunk("toggle-error"),
+      );
+
+      expect(result.type).toBe(toggleWordStatusThunk.rejected.type);
+      expect(store.getState().dictionary.words[0]).toMatchObject({
+        id: "toggle-error",
+        progress: 50,
+        status: "learning",
+      });
+    });
   });
 });
